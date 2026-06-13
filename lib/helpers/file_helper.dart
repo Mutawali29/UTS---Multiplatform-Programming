@@ -26,6 +26,7 @@ class FileHelper {
     return 'note_${DateTime.now().millisecondsSinceEpoch}';
   }
 
+  // Format: baris 1 = timestamp (epoch ms), baris 2 = title, sisanya = content
   Future<void> saveNote(String noteId, String title, String content) async {
     final notesDir = await _getNotesDirectory();
     final noteDir = Directory(join(notesDir.path, noteId));
@@ -33,7 +34,8 @@ class FileHelper {
       await noteDir.create(recursive: true);
     }
     final file = File(join(noteDir.path, 'content.txt'));
-    await file.writeAsString('$title\n$content');
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    await file.writeAsString('$timestamp\n$title\n$content');
   }
 
   Future<Note?> readNote(String noteId) async {
@@ -42,8 +44,24 @@ class FileHelper {
     if (!await file.exists()) return null;
     final rawContent = await file.readAsString();
     final lines = rawContent.split('\n');
-    final title = lines.first;
-    final content = lines.length > 1 ? lines.sublist(1).join('\n') : '';
+
+    DateTime updatedAt;
+    String title;
+    String content;
+
+    // Cek apakah baris pertama adalah timestamp (format baru) atau title (format lama)
+    final firstLineAsInt = int.tryParse(lines.first);
+    if (firstLineAsInt != null && lines.length > 1) {
+      updatedAt = DateTime.fromMillisecondsSinceEpoch(firstLineAsInt);
+      title = lines[1];
+      content = lines.length > 2 ? lines.sublist(2).join('\n') : '';
+    } else {
+      // Fallback untuk catatan lama tanpa timestamp
+      updatedAt = await file.lastModified();
+      title = lines.first;
+      content = lines.length > 1 ? lines.sublist(1).join('\n') : '';
+    }
+
     int count = 0;
     for (int i = 1; i <= maxImages; i++) {
       final imgFile = File(join(notesDir.path, noteId, 'image_$i.jpg'));
@@ -55,6 +73,7 @@ class FileHelper {
       content: content,
       hasImage: count > 0,
       imageCount: count,
+      updatedAt: updatedAt,
     );
   }
 
@@ -66,12 +85,13 @@ class FileHelper {
         noteIds.add(entity.path.split(Platform.pathSeparator).last);
       }
     }
-    noteIds.sort((a, b) => b.compareTo(a));
     final List<Note> notes = [];
     for (final id in noteIds) {
       final note = await readNote(id);
       if (note != null) notes.add(note);
     }
+    // Default: terbaru dulu
+    notes.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return notes;
   }
 
@@ -118,17 +138,24 @@ class FileHelper {
     }
   }
 
-  // Mengekspor isi catatan ke direktori sementara (getTemporaryDirectory)
-  Future<String> exportNote(String noteId) async {
+  // Mengekspor catatan (+ gambar jika ada) ke direktori sementara untuk dibagikan
+  Future<List<File>> exportNote(String noteId) async {
     final notesDir = await _getNotesDirectory();
     final sourceFile = File(join(notesDir.path, noteId, 'content.txt'));
     if (!await sourceFile.exists()) {
       throw Exception('Catatan tidak ditemukan.');
     }
+    final note = await readNote(noteId);
     final tempDir = await getTemporaryDirectory();
+
     final exportFile = File(join(tempDir.path, 'export_$noteId.txt'));
-    await exportFile.writeAsString(await sourceFile.readAsString());
-    return exportFile.path;
+    final exportText =
+        '${note?.title ?? ''}\n\n${note?.content ?? ''}';
+    await exportFile.writeAsString(exportText);
+
+    final files = <File>[exportFile];
+    files.addAll(await getAllNoteImages(noteId));
+    return files;
   }
 
   Future<void> deleteNote(String noteId) async {
